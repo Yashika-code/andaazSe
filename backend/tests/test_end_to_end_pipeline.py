@@ -19,16 +19,8 @@ def test_video_to_recipe_pipeline_completes_and_saves_to_db():
     db.create_recipe_job("rec-1", "uploads/rec-1/raw.mp4")
 
     mock_s3 = MagicMock()
-    mock_transcribe = MagicMock()
-    mock_transcribe.start_transcription_job.return_value = {
-        "job_name": "andaaz-se-rec-1",
-        "status": "IN_PROGRESS",
-    }
-    mock_transcribe.get_transcription_status.return_value = {
-        "job_name": "andaaz-se-rec-1",
-        "status": "COMPLETED",
-    }
-    mock_transcribe.fetch_and_parse_transcript.return_value = [
+    mock_gemini = MagicMock()
+    mock_gemini.transcribe_audio.return_value = [
         {
             "start_time": 10.0,
             "end_time": 15.0,
@@ -42,9 +34,8 @@ def test_video_to_recipe_pipeline_completes_and_saves_to_db():
         ExtractedFrame(timestamp=12.0, image_bytes=b"jpg", image_format="jpeg")
     ]
 
-    mock_bedrock = MagicMock()
-    mock_bedrock.verify_model_available.return_value = True
-    mock_bedrock.analyze_frame.return_value = VisualObservation(
+    mock_gemini_visual = MagicMock()
+    mock_gemini_visual.analyze_frame.return_value = VisualObservation(
         timestamp=12.0,
         observable_action="Ghee being added to pan",
         visual_changes=[],
@@ -77,11 +68,10 @@ def test_video_to_recipe_pipeline_completes_and_saves_to_db():
         settings=settings,
         db=db,
         s3=mock_s3,
-        transcribe=mock_transcribe,
+        gemini=mock_gemini,
+        gemini_visual=mock_gemini_visual,
         video_extractor=mock_video,
-        bedrock=mock_bedrock,
         agent_pipeline=agent_pipeline,
-        poll_interval_seconds=0.0,
     )
     pipeline.run("rec-1")
 
@@ -98,21 +88,23 @@ def test_video_to_recipe_pipeline_marks_failed_on_transcribe_error():
     db.create_recipe_job("rec-fail", "uploads/rec-fail/raw.mp4")
 
     mock_s3 = MagicMock()
-    mock_transcribe = MagicMock()
-    mock_transcribe.start_transcription_job.side_effect = RuntimeError("Transcribe down")
+    mock_gemini = MagicMock()
+    mock_gemini.transcribe_audio.side_effect = RuntimeError("Gemini down")
 
     pipeline = VideoToRecipePipeline(
         settings=settings,
         db=db,
         s3=mock_s3,
-        transcribe=mock_transcribe,
+        gemini=mock_gemini,
+        gemini_visual=MagicMock(),
+        video_extractor=MagicMock(),
     )
     pipeline.run("rec-fail")
 
     saved = db.get_recipe("rec-fail")
     assert saved is not None
     assert saved["status"] == JobStatus.FAILED.value
-    assert "Transcribe down" in (saved["error_message"] or "")
+    assert "Gemini down" in (saved["error_message"] or "")
 
 
 def test_process_endpoint_returns_503_in_in_memory_mode():
@@ -180,14 +172,15 @@ def test_pipeline_does_not_crash_if_failed_status_update_also_fails():
     db.get_recipe.return_value = {"recipe_id": "r-err", "video_s3_key": "uploads/r-err/raw.mov"}
     db.update_status.side_effect = [None, RuntimeError("DDB unreachable")]
 
-    mock_transcribe = MagicMock()
-    mock_transcribe.start_transcription_job.side_effect = RuntimeError("Transcribe error")
+    mock_gemini = MagicMock()
+    mock_gemini.transcribe_audio.side_effect = RuntimeError("Gemini error")
 
     pipeline = VideoToRecipePipeline(
         settings=settings,
         db=db,
         s3=MagicMock(),
-        transcribe=mock_transcribe,
+        gemini=mock_gemini,
+        gemini_visual=MagicMock(),
     )
     # Should not raise even when secondary FAILED status update fails
     pipeline.run("r-err")
