@@ -1,0 +1,220 @@
+import logging
+from datetime import datetime, timezone
+from typing import Any
+import boto3
+from botocore.exceptions import BotoCoreError, ClientError
+from app.config import Settings
+from app.models.schemas import JobStatus
+
+logger = logging.getLogger(__name__)
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class DynamoDBService:
+    """Manages AndaazSeRecipes persistence in DynamoDB or in-memory store for local dev."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self._table = None
+        self._memory_store: dict[str, dict[str, Any]] = {}
+
+    @property
+    def table(self):
+        if self._table is None:
+            resource = boto3.resource("dynamodb", region_name=self.settings.aws_region)
+            self._table = resource.Table(self.settings.dynamodb_table_name)
+        return self._table
+
+    def create_recipe_job(self, recipe_id: str, video_s3_key: str) -> dict[str, Any]:
+        now = _utc_now_iso()
+        item: dict[str, Any] = {
+            "recipe_id": recipe_id,
+            "status": JobStatus.PENDING_UPLOAD.value,
+            "created_at": now,
+            "updated_at": now,
+            "video_s3_key": video_s3_key,
+            "title": None,
+            "language_detected": None,
+            "ingredients": [],
+            "steps": [],
+            "conflicts": [],
+            "uncertain_fields": [],
+            "error_message": None,
+        }
+        if self.settings.use_in_memory_store:
+            self._memory_store[recipe_id] = item
+            return item
+
+        try:
+            self.table.put_item(Item=item)
+            return item
+        except (BotoCoreError, ClientError) as exc:
+            logger.exception("DynamoDB put_item failed")
+            raise RuntimeError(f"Database write failed: {exc}") from exc
+
+    def get_recipe(self, recipe_id: str) -> dict[str, Any] | None:
+        if self.settings.use_in_memory_store:
+            return self._memory_store.get(recipe_id)
+
+        try:
+            resp = self.table.get_item(Key={"recipe_id": recipe_id})
+            return resp.get("Item")
+        except (BotoCoreError, ClientError) as exc:
+            logger.exception("DynamoDB get_item failed")
+            raise RuntimeError(f"Database read failed: {exc}") from exc
+
+    def update_status(
+        self,
+        recipe_id: str,
+        status: JobStatus,
+        error_message: str | None = None,
+    ) -> dict[str, Any] | None:
+        now = _utc_now_iso()
+        if self.settings.use_in_memory_store:
+            item = self._memory_store.get(recipe_id)
+            if not item:
+                return None
+            item["status"] = status.value
+            item["updated_at"] = now
+            item["error_message"] = error_message
+            return item
+
+        try:
+            resp = self.table.update_item(
+                Key={"recipe_id": recipe_id},
+                UpdateExpression="SET #s = :s, updated_at = :u, error_message = :e",
+                ExpressionAttributeNames={"#s": "status"},
+                ExpressionAttributeValues={
+                    ":s": status.value,
+                    ":u": now,
+                    ":e": error_message,
+                },
+                ReturnValues="ALL_NEW",
+            )
+            return resp.get("Attributes")
+        except (BotoCoreError, ClientError) as exc:
+            logger.exception("DynamoDB update_item failed")
+            raise RuntimeError(f"Database update failed: {exc}") from exc
+
+    def list_recipes(self) -> list[dict[str, Any]]:
+        if self.settings.use_in_memory_store:
+            items = list(self._memory_store.values())
+            items.sort(key=lambda x: x["created_at"], reverse=True)
+            return items
+
+        try:
+            resp = self.table.scan()
+            items = resp.get("Items", [])
+            items.sort(key=lambda x: x.get("created_at", ""), reverse=True)
+            return items
+        except (BotoCoreError, ClientError) as exc:
+            logger.exception("DynamoDB scan failed")
+            raise RuntimeError(f"Database scan failed: {exc}") from exc
+
+    def delete_recipe(self, recipe_id: str) -> bool:
+        if self.settings.use_in_memory_store:
+            return self._memory_store.pop(recipe_id, None) is not None
+
+        try:
+            resp = self.table.delete_item(
+                Key={"recipe_id": recipe_id},
+                ReturnValues="ALL_OLD",
+            )
+            return "Attributes" in resp
+        except (BotoCoreError, ClientError) as exc:
+            logger.exception("DynamoDB delete_item failed")
+            raise RuntimeError(f"Database delete failed: {exc}") from exc
+
+    def update_transcription_metadata(
+        self,
+        recipe_id: str,
+        transcription_job_name: str,
+        transcription_status: str,
+        transcript_segments: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any] | None:
+        now = _utc_now_iso()
+        if self.settings.use_in_memory_store:
+            item = self._memory_store.get(recipe_id)
+            if not item:
+                return None
+            item["transcription_job_name"] = transcription_job_name
+            item["transcription_status"] = transcription_status
+            if transcript_segments is not None:
+                item["transcript_segments"] = transcript_segments
+            item["updated_at"] = now
+            return item
+
+        try:
+            update_expr = (
+                "SET transcription_job_name = :j, transcription_status = :ts, updated_at = :u"
+            )
+            expr_values: dict[str, Any] = {
+                ":j": transcription_job_name,
+                ":ts": transcription_status,
+                ":u": now,
+            }
+            if transcript_segments is not None:
+                update_expr += ", transcript_segments = :seg"
+                expr_values[":seg"] = transcript_segments
+
+            resp = self.table.update_item(
+                Key={"recipe_id": recipe_id},
+                UpdateExpression=update_expr,
+                ExpressionAttributeValues=expr_values,
+                ReturnValues="ALL_NEW",
+            )
+            return resp.get("Attributes")
+        except (BotoCoreError, ClientError) as exc:
+            logger.exception("DynamoDB update_transcription_metadata failed")
+            raise RuntimeError(f"Database update failed: {exc}") from exc
+
+    def save_generated_recipe(
+        self,
+        recipe_id: str,
+        recipe_data: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        now = _utc_now_iso()
+        if self.settings.use_in_memory_store:
+            item = self._memory_store.get(recipe_id)
+            if not item:
+                return None
+            item.update(recipe_data)
+            item["status"] = JobStatus.COMPLETED.value
+            item["updated_at"] = now
+            return item
+
+        try:
+            resp = self.table.update_item(
+                Key={"recipe_id": recipe_id},
+                UpdateExpression=(
+                    "SET #s = :s, updated_at = :u, title = :t, introduction = :intro, "
+                    "prep_time = :pt, cook_time = :ct, language_detected = :lang, "
+                    "ingredients = :ing, steps = :st, traditional_tips = :tips, "
+                    "conflicts = :conf, uncertain_fields = :unc, clarification_questions = :cq"
+                ),
+                ExpressionAttributeNames={"#s": "status"},
+                ExpressionAttributeValues={
+                    ":s": JobStatus.COMPLETED.value,
+                    ":u": now,
+                    ":t": recipe_data.get("title"),
+                    ":intro": recipe_data.get("introduction"),
+                    ":pt": recipe_data.get("prep_time"),
+                    ":ct": recipe_data.get("cook_time"),
+                    ":lang": recipe_data.get("language_detected"),
+                    ":ing": recipe_data.get("ingredients", []),
+                    ":st": recipe_data.get("steps", []),
+                    ":tips": recipe_data.get("traditional_tips", []),
+                    ":conf": recipe_data.get("conflicts", []),
+                    ":unc": recipe_data.get("uncertain_fields", []),
+                    ":cq": recipe_data.get("clarification_questions", []),
+                },
+                ReturnValues="ALL_NEW",
+            )
+            return resp.get("Attributes")
+        except (BotoCoreError, ClientError) as exc:
+            logger.exception("DynamoDB save_generated_recipe failed")
+            raise RuntimeError(f"Database save failed: {exc}") from exc
+
