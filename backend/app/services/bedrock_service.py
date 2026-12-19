@@ -39,7 +39,7 @@ class BedrockVisualService:
     def __init__(
         self,
         settings: Settings,
-        model_id: str = "anthropic.claude-3-5-sonnet-20241022-v2:0",
+        model_id: str = "in.anthropic.claude-sonnet-5",
     ) -> None:
         self.settings = settings
         self.model_id = model_id
@@ -61,18 +61,17 @@ class BedrockVisualService:
         return self._runtime
 
     def verify_model_available(self) -> bool:
-        """Verify that the configured multimodal model is available in the target region."""
+        """Verify that the configured Bedrock inference profile is active."""
         try:
-            resp = self.bedrock_client.list_foundation_models(byOutputModality="TEXT")
-            models = resp.get("modelSummaries", [])
-            return any(
-                m.get("modelId") == self.model_id
-                and "IMAGE" in m.get("inputModalities", [])
-                for m in models
+            resp = self.bedrock_client.get_inference_profile(
+                inferenceProfileIdentifier=self.model_id
             )
+            return resp.get("status") == "ACTIVE"
         except (BotoCoreError, ClientError) as exc:
-            logger.exception("Failed to verify Bedrock model availability")
-            raise RuntimeError(f"Bedrock model verification failed: {exc}") from exc
+            logger.exception("Failed to verify Bedrock inference profile")
+            raise RuntimeError(
+                f"Bedrock inference profile verification failed: {exc}"
+            ) from exc
 
     def analyze_frame(
         self,
