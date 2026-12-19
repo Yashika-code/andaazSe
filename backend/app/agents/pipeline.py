@@ -449,8 +449,8 @@ class RecipeAgentPipeline:
 
         except ImportError as exc:
             raise RuntimeError(
-                "Install Gemini support using: "
-                "pip install 'strands-agents[gemini]'"
+                "Strands Gemini provider is unavailable. "
+                "Check the strands-agents and google-genai dependencies."
             ) from exc
 
         model = GeminiModel(
