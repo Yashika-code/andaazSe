@@ -5,6 +5,7 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 from app.config import Settings
 from app.models.schemas import JobStatus
+from decimal import Decimal
 
 logger = logging.getLogger(__name__)
 
@@ -12,6 +13,24 @@ logger = logging.getLogger(__name__)
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
+def _to_dynamodb_compatible(value):
+    """Convert Python floats recursively to DynamoDB-compatible Decimal."""
+    if isinstance(value, float):
+        return Decimal(str(value))
+
+    if isinstance(value, dict):
+        return {
+            key: _to_dynamodb_compatible(val)
+            for key, val in value.items()
+        }
+
+    if isinstance(value, list):
+        return [_to_dynamodb_compatible(item) for item in value]
+
+    if isinstance(value, tuple):
+        return [_to_dynamodb_compatible(item) for item in value]
+
+    return value
 
 class DynamoDBService:
     """Manages AndaazSeRecipes persistence in DynamoDB or in-memory store for local dev."""
@@ -217,7 +236,7 @@ class DynamoDBService:
             }
             if transcript_segments is not None:
                 update_expr += ", transcript_segments = :seg"
-                expr_values[":seg"] = transcript_segments
+                expr_values[":seg"] = _to_dynamodb_compatible(transcript_segments)
 
             resp = self.table.update_item(
                 Key={"recipe_id": recipe_id},
