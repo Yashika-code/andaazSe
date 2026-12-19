@@ -3,19 +3,27 @@ import logging
 from typing import Any
 
 from google import genai
+from google.genai import types
+
 from app.config import Settings
 
 logger = logging.getLogger(__name__)
 
 
 class GeminiTranscriptionService:
-    """Transcribes prerecorded audio with Gemini word-level timestamps."""
+    """Transcribes prerecorded audio using Gemini word-level timestamps."""
 
     def __init__(self, settings: Settings) -> None:
         if not settings.gemini_api_key:
             raise ValueError("GEMINI_API_KEY is not configured.")
 
-        self.client = genai.Client(api_key=settings.gemini_api_key)
+        self.client = genai.Client(
+            api_key=settings.gemini_api_key,
+            http_options=types.HttpOptions(
+                api_version="v1beta"
+            ),
+        )
+
         self.model_id = settings.gemini_transcription_model
 
     def transcribe_audio(self, audio_path: str) -> list[dict[str, Any]]:
@@ -24,11 +32,13 @@ class GeminiTranscriptionService:
         try:
             interaction = self.client.interactions.create(
                 model=self.model_id,
-                input=[{
-                    "type": "audio",
-                    "uri": uploaded_file.uri,
-                    "mime_type": uploaded_file.mime_type,
-                }],
+                input=[
+                    {
+                        "type": "audio",
+                        "uri": uploaded_file.uri,
+                        "mime_type": uploaded_file.mime_type,
+                    }
+                ],
                 generation_config={
                     "transcription_config": {
                         "mode": {
@@ -39,9 +49,10 @@ class GeminiTranscriptionService:
                 },
             )
 
-            if getattr(interaction, "status", None) not in (None, "completed"):
+            if getattr(interaction, "status", None) != "completed":
                 raise RuntimeError(
-                    f"Gemini transcription status: {interaction.status}"
+                    f"Gemini transcription status: "
+                    f"{getattr(interaction, 'status', 'unknown')}"
                 )
 
             words = self._extract_words(interaction)
@@ -55,7 +66,9 @@ class GeminiTranscriptionService:
             try:
                 self.client.files.delete(name=uploaded_file.name)
             except Exception:
-                logger.warning("Temporary Gemini audio cleanup failed.")
+                logger.warning(
+                    "Temporary Gemini audio cleanup failed."
+                )
 
     @staticmethod
     def _seconds(value: Any) -> float:
@@ -63,18 +76,23 @@ class GeminiTranscriptionService:
             return float(value.total_seconds())
 
         text = str(value).strip()
+
         if text.endswith("s"):
             return float(text[:-1])
 
         return float(text)
 
     @classmethod
-    def _extract_words(cls, interaction: Any) -> list[dict[str, Any]]:
+    def _extract_words(
+        cls, interaction: Any
+    ) -> list[dict[str, Any]]:
         words = []
 
         for step in getattr(interaction, "steps", []) or []:
             for content in getattr(step, "content", []) or []:
-                for annotation in getattr(content, "annotations", []) or []:
+                for annotation in (
+                    getattr(content, "annotations", []) or []
+                ):
                     if getattr(annotation, "type", None) != "word_info":
                         continue
 
@@ -122,9 +140,12 @@ class GeminiTranscriptionService:
                 segments.append({
                     "start_time": start,
                     "end_time": word["end_time"],
-                    "text": " ".join(w["word"] for w in current),
+                    "text": " ".join(
+                        item["word"] for item in current
+                    ),
                     "confidence": None,
                 })
+
                 current = []
                 start = None
 
@@ -132,7 +153,9 @@ class GeminiTranscriptionService:
             segments.append({
                 "start_time": start,
                 "end_time": current[-1]["end_time"],
-                "text": " ".join(w["word"] for w in current),
+                "text": " ".join(
+                    item["word"] for item in current
+                ),
                 "confidence": None,
             })
 
