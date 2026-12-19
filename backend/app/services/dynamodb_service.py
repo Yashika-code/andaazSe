@@ -276,21 +276,23 @@ class DynamoDBService:
                 ),
                 ConditionExpression="attribute_exists(recipe_id)",
                 ExpressionAttributeNames={"#s": "status"},
-                ExpressionAttributeValues={
-                    ":s": JobStatus.COMPLETED.value,
-                    ":u": now,
-                    ":t": recipe_data.get("title"),
-                    ":intro": recipe_data.get("introduction"),
-                    ":pt": recipe_data.get("prep_time"),
-                    ":ct": recipe_data.get("cook_time"),
-                    ":lang": recipe_data.get("language_detected"),
-                    ":ing": recipe_data.get("ingredients", []),
-                    ":st": recipe_data.get("steps", []),
-                    ":tips": recipe_data.get("traditional_tips", []),
-                    ":conf": recipe_data.get("conflicts", []),
-                    ":unc": recipe_data.get("uncertain_fields", []),
-                    ":cq": recipe_data.get("clarification_questions", []),
-                },
+                
+        ExpressionAttributeValues=_to_dynamodb_compatible({
+            ":s": JobStatus.COMPLETED.value,
+            ":u": now,
+            ":t": recipe_data.get("title"),
+            ":intro": recipe_data.get("introduction"),
+            ":pt": recipe_data.get("prep_time"),
+            ":ct": recipe_data.get("cook_time"),
+            ":lang": recipe_data.get("language_detected"),
+            ":ing": recipe_data.get("ingredients", []),
+            ":st": recipe_data.get("steps", []),
+            ":tips": recipe_data.get("traditional_tips", []),
+            ":conf": recipe_data.get("conflicts", []),
+            ":unc": recipe_data.get("uncertain_fields", []),
+            ":cq": recipe_data.get("clarification_questions", []),
+            }
+        ),
                 ReturnValues="ALL_NEW",
             )
             return resp.get("Attributes")
