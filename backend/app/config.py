@@ -4,6 +4,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     """Application settings loaded from environment variables."""
+    gemini_api_key: str | None = None
+    gemini_reasoning_model: str = "gemini-2.5-flash"    
+    gemini_transcription_model: str = "gemini-3.5-transcribe"
+    gemini_enabled: bool = False
 
     app_name: str = "andaaz-se-api"
     app_env: str = "development"

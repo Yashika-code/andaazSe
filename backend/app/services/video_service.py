@@ -64,3 +64,40 @@ class VideoFrameExtractor:
                 )
         return frames
 
+    def extract_audio(self, video_path: str, output_path: str) -> str:
+        """Extract mono 16kHz WAV audio from a video using FFmpeg."""
+
+        if not os.path.exists(video_path):
+            raise FileNotFoundError(f"Video file not found: {video_path}")
+
+        os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+
+        command = [
+            "ffmpeg",
+            "-y",
+            "-i", video_path,
+            "-vn",
+            "-ac", "1",
+            "-ar", "16000",
+            "-c:a", "pcm_s16le",
+            output_path,
+        ]
+
+        try:
+            subprocess.run(
+                command,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        except FileNotFoundError as exc:
+            raise RuntimeError("ffmpeg is not installed or not on PATH.") from exc
+        except subprocess.CalledProcessError as exc:
+            logger.error("Audio extraction failed: %s", exc.stderr)
+            raise RuntimeError("Could not extract audio from video") from exc
+
+        if not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
+            raise RuntimeError("Extracted audio file is empty")
+
+        logger.info("Audio extracted successfully: %s", output_path)
+        return output_path

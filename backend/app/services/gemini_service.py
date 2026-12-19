@@ -1,0 +1,139 @@
+
+import logging
+from typing import Any
+
+from google import genai
+from app.config import Settings
+
+logger = logging.getLogger(__name__)
+
+
+class GeminiTranscriptionService:
+    """Transcribes prerecorded audio with Gemini word-level timestamps."""
+
+    def __init__(self, settings: Settings) -> None:
+        if not settings.gemini_api_key:
+            raise ValueError("GEMINI_API_KEY is not configured.")
+
+        self.client = genai.Client(api_key=settings.gemini_api_key)
+        self.model_id = settings.gemini_transcription_model
+
+    def transcribe_audio(self, audio_path: str) -> list[dict[str, Any]]:
+        uploaded_file = self.client.files.upload(file=audio_path)
+
+        try:
+            interaction = self.client.interactions.create(
+                model=self.model_id,
+                input=[{
+                    "type": "audio",
+                    "uri": uploaded_file.uri,
+                    "mime_type": uploaded_file.mime_type,
+                }],
+                generation_config={
+                    "transcription_config": {
+                        "mode": {
+                            "type": "verbatim",
+                            "timestamp_granularities": ["word"],
+                        }
+                    }
+                },
+            )
+
+            if getattr(interaction, "status", None) not in (None, "completed"):
+                raise RuntimeError(
+                    f"Gemini transcription status: {interaction.status}"
+                )
+
+            words = self._extract_words(interaction)
+            return self._group_words(words)
+
+        except Exception:
+            logger.exception("Gemini transcription failed.")
+            raise
+
+        finally:
+            try:
+                self.client.files.delete(name=uploaded_file.name)
+            except Exception:
+                logger.warning("Temporary Gemini audio cleanup failed.")
+
+    @staticmethod
+    def _seconds(value: Any) -> float:
+        if hasattr(value, "total_seconds"):
+            return float(value.total_seconds())
+
+        text = str(value).strip()
+        if text.endswith("s"):
+            return float(text[:-1])
+
+        return float(text)
+
+    @classmethod
+    def _extract_words(cls, interaction: Any) -> list[dict[str, Any]]:
+        words = []
+
+        for step in getattr(interaction, "steps", []) or []:
+            for content in getattr(step, "content", []) or []:
+                for annotation in getattr(content, "annotations", []) or []:
+                    if getattr(annotation, "type", None) != "word_info":
+                        continue
+
+                    start = getattr(annotation, "start_offset", None)
+                    end = getattr(annotation, "end_offset", None)
+                    word = getattr(annotation, "text", "")
+
+                    if start is None or end is None or not word:
+                        continue
+
+                    words.append({
+                        "word": word,
+                        "start_time": cls._seconds(start),
+                        "end_time": cls._seconds(end),
+                    })
+
+        if not words:
+            raise RuntimeError(
+                "Gemini returned no word-level timestamp annotations."
+            )
+
+        return words
+
+    @staticmethod
+    def _group_words(
+        words: list[dict[str, Any]],
+        max_duration: float = 8.0,
+    ) -> list[dict[str, Any]]:
+        segments = []
+        current = []
+        start = None
+
+        for word in words:
+            if start is None:
+                start = word["start_time"]
+
+            current.append(word)
+
+            elapsed = word["end_time"] - start
+            text = word["word"]
+
+            if elapsed >= max_duration or text.endswith(
+                (".", "?", "!", "।")
+            ):
+                segments.append({
+                    "start_time": start,
+                    "end_time": word["end_time"],
+                    "text": " ".join(w["word"] for w in current),
+                    "confidence": None,
+                })
+                current = []
+                start = None
+
+        if current:
+            segments.append({
+                "start_time": start,
+                "end_time": current[-1]["end_time"],
+                "text": " ".join(w["word"] for w in current),
+                "confidence": None,
+            })
+
+        return segments
