@@ -105,16 +105,23 @@ class DynamoDBService:
             logger.exception("DynamoDB update_item failed")
             raise RuntimeError(f"Database update failed: {exc}") from exc
 
+    
     def try_acquire_processing_lock(self, recipe_id: str) -> bool:
-        """Atomically transition status to PROCESSING only from UPLOADED or PENDING_UPLOAD."""
+        """Atomically transition eligible recipes to PROCESSING."""
         now = _utc_now_iso()
+
+        retryable_statuses = (
+            JobStatus.UPLOADED.value,
+            JobStatus.PENDING_UPLOAD.value,
+            JobStatus.FAILED.value,
+    )
+
         if self.settings.use_in_memory_store:
             item = self._memory_store.get(recipe_id)
-            if not item or item["status"] not in (
-                JobStatus.UPLOADED.value,
-                JobStatus.PENDING_UPLOAD.value,
-            ):
+
+            if not item or item["status"] not in retryable_statuses:
                 return False
+
             item["status"] = JobStatus.PROCESSING.value
             item["updated_at"] = now
             item["error_message"] = None
@@ -124,22 +131,29 @@ class DynamoDBService:
             self.table.update_item(
                 Key={"recipe_id": recipe_id},
                 UpdateExpression="SET #s = :proc, updated_at = :u, error_message = :e",
-                ConditionExpression="attribute_exists(recipe_id) AND (#s = :uploaded OR #s = :pending)",
-                ExpressionAttributeNames={"#s": "status"},
-                ExpressionAttributeValues={
-                    ":proc": JobStatus.PROCESSING.value,
-                    ":uploaded": JobStatus.UPLOADED.value,
-                    ":pending": JobStatus.PENDING_UPLOAD.value,
-                    ":u": now,
-                    ":e": None,
-                },
-            )
+                ConditionExpression=(
+                    "attribute_exists(recipe_id) AND "
+                    "(#s = :uploaded OR #s = :pending OR #s = :failed)"
+                ),
+            ExpressionAttributeNames={"#s": "status"},
+            ExpressionAttributeValues={
+                ":proc": JobStatus.PROCESSING.value,
+                ":uploaded": JobStatus.UPLOADED.value,
+                ":pending": JobStatus.PENDING_UPLOAD.value,
+                ":failed": JobStatus.FAILED.value,
+                ":u": now,
+                ":e": None,
+            },
+        )
             return True
+
         except ClientError as exc:
             if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
                 return False
+
             logger.exception("DynamoDB processing lock failed")
             raise RuntimeError(f"Database lock failed: {exc}") from exc
+
         except BotoCoreError as exc:
             logger.exception("DynamoDB processing lock failed")
             raise RuntimeError(f"Database lock failed: {exc}") from exc
