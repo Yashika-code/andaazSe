@@ -24,6 +24,7 @@ Create a table named `AndaazSeRecipes` with:
 - **Billing Mode:** On-Demand (`PAY_PER_REQUEST`)
 
 ## 4. Least-Privilege IAM Policy
+*(Note: `s3:ListBucket` on the bucket ARN is required so `head_object` returns `404` instead of `403` for missing keys.)*
 Attach this policy to the backend/Lambda IAM role (never hardcode credentials):
 ```json
 {
@@ -31,11 +32,13 @@ Attach this policy to the backend/Lambda IAM role (never hardcode credentials):
   "Statement": [
     {
       "Effect": "Allow",
-      "Action": ["s3:PutObject", "s3:GetObject", "s3:ListBucket"],
-      "Resource": [
-        "arn:aws:s3:::andaaz-se-videos-dev",
-        "arn:aws:s3:::andaaz-se-videos-dev/*"
-      ]
+      "Action": ["s3:ListBucket"],
+      "Resource": "arn:aws:s3:::andaaz12"
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["s3:PutObject", "s3:GetObject"],
+      "Resource": "arn:aws:s3:::andaaz12/*"
     },
     {
       "Effect": "Allow",

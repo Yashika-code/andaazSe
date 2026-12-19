@@ -258,18 +258,15 @@ def test_13_large_video_upload_rejected():
 
 
 def test_14_interrupted_processing_job_can_be_retried_safely():
-    presign = client.post(
-        "/api/uploads/presign",
-        json={"filename": "retry.mp4", "content_type": "video/mp4"},
-    ).json()
-    rid = presign["recipe_id"]
+    from app.config import Settings
+    from app.models.schemas import JobStatus
+    from app.services.dynamodb_service import DynamoDBService
 
-    r1 = client.post(f"/api/recipes/{rid}/process")
-    assert r1.status_code == 202
-    assert r1.json()["status"] == "PROCESSING"
-
-    # Retry safely
-    r2 = client.post(f"/api/recipes/{rid}/process")
-    assert r2.status_code == 202
-    assert r2.json()["status"] == "PROCESSING"
+    db = DynamoDBService(Settings(use_in_memory_store=True))
+    db.create_recipe_job("retry-1", "uploads/retry-1/raw.mp4")
+    assert db.try_acquire_processing_lock("retry-1") is True
+    # Simulate interrupted job marked FAILED, then reset to UPLOADED for retry
+    db.update_status("retry-1", JobStatus.FAILED, error_message="Interrupted")
+    db.update_status("retry-1", JobStatus.UPLOADED)
+    assert db.try_acquire_processing_lock("retry-1") is True
 

@@ -1,7 +1,7 @@
 import logging
 import os
 import uuid
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from app.config import Settings, get_settings
 from app.models.schemas import (
     JobStatus,
@@ -15,6 +15,7 @@ from app.models.schemas import (
     UploadCompleteRequest,
 )
 from app.services.dynamodb_service import DynamoDBService
+from app.services.pipeline import VideoToRecipePipeline
 from app.services.s3_service import S3Service
 
 logger = logging.getLogger(__name__)
@@ -88,6 +89,7 @@ def confirm_upload_complete(
     recipe_id: str,
     payload: UploadCompleteRequest | None = None,
     db: DynamoDBService = Depends(get_db_service),
+    s3: S3Service = Depends(get_s3_service),
 ) -> ProcessingStatusResponse:
     existing = db.get_recipe(recipe_id)
     if not existing:
@@ -102,7 +104,18 @@ def confirm_upload_complete(
             detail="Provided s3_key does not match the initialized upload.",
         )
 
+    if not s3.verify_object_exists(existing["video_s3_key"]):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded S3 object not found.",
+        )
+
     updated = db.update_status(recipe_id, JobStatus.UPLOADED)
+    if not updated:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Recipe not found.",
+        )
     logger.info("Confirmed upload completion for recipe_id=%s", recipe_id)
     return ProcessingStatusResponse(
         recipe_id=recipe_id,
@@ -119,7 +132,10 @@ def confirm_upload_complete(
 )
 def start_recipe_processing(
     recipe_id: str,
+    background_tasks: BackgroundTasks,
+    settings: Settings = Depends(get_settings),
     db: DynamoDBService = Depends(get_db_service),
+    s3: S3Service = Depends(get_s3_service),
 ) -> ProcessRecipeResponse:
     existing = db.get_recipe(recipe_id)
     if not existing:
@@ -128,7 +144,27 @@ def start_recipe_processing(
             detail="Recipe not found.",
         )
 
-    db.update_status(recipe_id, JobStatus.PROCESSING)
+    if existing["status"] == JobStatus.COMPLETED.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Recipe is already completed.",
+        )
+
+    if settings.use_in_memory_store:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AWS processing pipeline is disabled in in-memory mode.",
+        )
+
+    if not db.try_acquire_processing_lock(recipe_id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Unable to acquire processing lock for this recipe.",
+        )
+
+    pipeline = VideoToRecipePipeline(settings=settings, db=db, s3=s3)
+    background_tasks.add_task(pipeline.run, recipe_id)
+
     logger.info("Queued processing job for recipe_id=%s", recipe_id)
     return ProcessRecipeResponse(
         recipe_id=recipe_id,
@@ -159,6 +195,7 @@ def get_processing_status(
 @router.get("/recipes/{recipe_id}", response_model=RecipeResponse)
 def get_recipe(
     recipe_id: str,
+    settings: Settings = Depends(get_settings),
     db: DynamoDBService = Depends(get_db_service),
     s3: S3Service = Depends(get_s3_service),
 ) -> RecipeResponse:
@@ -170,6 +207,11 @@ def get_recipe(
         )
 
     video_url = s3.generate_presigned_get_url(item["video_s3_key"])
+    if not settings.use_in_memory_store and video_url is None:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Failed to generate presigned video URL.",
+        )
     return RecipeResponse(
         recipe_id=item["recipe_id"],
         status=JobStatus(item["status"]),

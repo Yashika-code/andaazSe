@@ -52,6 +52,28 @@ class S3Service:
                 ExpiresIn=self.settings.presign_expiry_seconds,
             )
         except (BotoCoreError, ClientError) as exc:
-            logger.warning("Failed to generate S3 presigned GET URL: %s", exc)
-            return None
+            logger.exception("Failed to generate S3 presigned GET URL for key=%s", s3_key)
+            raise RuntimeError(f"S3 presign GET failed: {exc}") from exc
+
+    def verify_object_exists(self, s3_key: str) -> bool:
+        """Verify that an uploaded S3 object exists using head_object."""
+        if self.settings.use_in_memory_store:
+            return True
+        try:
+            self.client.head_object(Bucket=self.settings.s3_bucket_name, Key=s3_key)
+            return True
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code", "")
+            if code in ("403", "AccessDenied"):
+                logger.exception("S3 permission denied for key=%s", s3_key)
+                raise RuntimeError(
+                    "S3 permission denied while verifying object (check s3:GetObject and s3:ListBucket)."
+                ) from exc
+            if code in ("404", "NoSuchKey", "NotFound"):
+                return False
+            logger.exception("S3 head_object failed for key=%s", s3_key)
+            raise RuntimeError(f"S3 verification failed: {exc}") from exc
+        except BotoCoreError as exc:
+            logger.exception("S3 head_object failed for key=%s", s3_key)
+            raise RuntimeError(f"S3 verification failed: {exc}") from exc
 
