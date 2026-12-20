@@ -165,7 +165,7 @@ class VideoToRecipePipeline:
                     image_bytes=frame.image_bytes,
                     image_format=frame.image_format,
                 )
-                
+
                 observations.append(observation)
 
             return observations

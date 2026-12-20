@@ -2,6 +2,7 @@ import logging
 import os
 import subprocess
 from dataclasses import dataclass
+import shutil
 
 logger = logging.getLogger(__name__)
 
@@ -64,16 +65,21 @@ class VideoFrameExtractor:
                 )
         return frames
 
+    
     def extract_audio(self, video_path: str, output_path: str) -> str:
         """Extract mono 16kHz WAV audio from a video using FFmpeg."""
 
         if not os.path.exists(video_path):
             raise FileNotFoundError(f"Video file not found: {video_path}")
 
+        ffmpeg_path = shutil.which("ffmpeg")
+        if not ffmpeg_path:
+            raise RuntimeError("FFmpeg executable not found in PATH.")
+
         os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
 
         command = [
-            "ffmpeg",
+            ffmpeg_path,
             "-y",
             "-i", video_path,
             "-vn",
@@ -84,20 +90,24 @@ class VideoFrameExtractor:
         ]
 
         try:
-            subprocess.run(
+            result = subprocess.run(
                 command,
                 check=True,
                 capture_output=True,
                 text=True,
+                timeout=300,
             )
-        except FileNotFoundError as exc:
-            raise RuntimeError("ffmpeg is not installed or not on PATH.") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("FFmpeg audio extraction timed out.") from exc
         except subprocess.CalledProcessError as exc:
-            logger.error("Audio extraction failed: %s", exc.stderr)
-            raise RuntimeError("Could not extract audio from video") from exc
+            error_detail = (exc.stderr or exc.stdout or str(exc))[-3000:]
+            logger.error("FFmpeg audio extraction failed: %s", error_detail)
+            raise RuntimeError(
+                f"Could not extract audio from video: {error_detail}"
+            ) from exc
 
         if not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
-            raise RuntimeError("Extracted audio file is empty")
+            raise RuntimeError("Extracted audio file is empty.")
 
         logger.info("Audio extracted successfully: %s", output_path)
         return output_path
