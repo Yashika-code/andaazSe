@@ -181,11 +181,31 @@ def normalize_clarification_questions(
 
     return normalized
 
+
 def normalize_source_type(value: Any) -> str:
-    """Map transcript-derived information to the schema's stated type."""
-    if value == "transcript":
+    """Normalize model source labels to the application's schema."""
+    if not isinstance(value, str):
         return "stated"
-    return value
+
+    value = value.strip().lower()
+
+    source_mapping = {
+        "transcript": "stated",
+        "spoken": "stated",
+        "audio": "stated",
+        "explicit": "stated",
+        "visual": "observed",
+        "video": "observed",
+        "ai_inferred": "inferred",
+    }
+
+    normalized = source_mapping.get(value, value)
+
+    if normalized not in {"stated", "observed", "inferred"}:
+        return "stated"
+
+    return normalized
+
 
 
 def normalize_recipe_output(parsed: dict[str, Any]) -> dict[str, Any]:
@@ -392,7 +412,7 @@ def normalize_recipe_output(parsed: dict[str, Any]) -> dict[str, Any]:
     )
 
     return parsed
-    
+
 
 class RecipeExtractionResult(BaseModel):
     """Validated structured output from the recipe extraction pipeline."""
