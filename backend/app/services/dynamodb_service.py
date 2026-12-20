@@ -43,7 +43,12 @@ class DynamoDBService:
     @property
     def table(self):
         if self._table is None:
-            resource = boto3.resource("dynamodb", region_name=self.settings.aws_region)
+            resource = boto3.resource(
+                "dynamodb",
+                region_name=self.settings.aws_region,
+                aws_access_key_id=self.settings.aws_access_key_id,
+                aws_secret_access_key=self.settings.aws_secret_access_key,
+            )
             self._table = resource.Table(self.settings.dynamodb_table_name)
         return self._table
 

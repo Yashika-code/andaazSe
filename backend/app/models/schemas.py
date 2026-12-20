@@ -74,6 +74,8 @@ class PresignUploadResponse(BaseModel):
     s3_key: str
     expires_in: int
 
+class VideoURLRequest(BaseModel):
+    url: str = Field(..., min_length=10, max_length=2048)
 
 class UploadCompleteRequest(BaseModel):
     s3_key: str | None = None

@@ -9,6 +9,12 @@ class Settings(BaseSettings):
     gemini_transcription_model: str = "gemini-3.5-transcribe"
     gemini_enabled: bool = False
 
+    openai_api_key: str | None = None
+    openai_reasoning_model: str = "gpt-4o-mini"
+
+    aws_access_key_id: str | None = None
+    aws_secret_access_key: str | None = None
+
     app_name: str = "andaaz-se-api"
     app_env: str = "development"
     log_level: str = "INFO"

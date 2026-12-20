@@ -93,3 +93,17 @@ export async function listRecipes(): Promise<{ recipes: RecipeSummary[] }> {
   return handleResponse(response);
 }
 
+
+export async function createRecipeFromURL(
+  url: string
+): Promise<ProcessRecipeResponse> {
+  const response = await fetch(`${API_BASE_URL}/recipes/from-url`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ url }),
+  });
+
+  return handleResponse(response);
+}

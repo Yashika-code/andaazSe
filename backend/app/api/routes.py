@@ -3,6 +3,8 @@ import os
 import uuid
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from app.config import Settings, get_settings
+from app.models.schemas import VideoURLRequest
+from app.services.url_video_service import URLVideoDownloader
 from app.models.schemas import (
     JobStatus,
     PresignUploadRequest,
@@ -171,6 +173,111 @@ def start_recipe_processing(
         status=JobStatus.PROCESSING,
         message="Video processing job created.",
     )
+
+
+@router.post(
+    "/recipes/from-url",
+    response_model=ProcessRecipeResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def create_recipe_from_url(
+    payload: VideoURLRequest,
+    background_tasks: BackgroundTasks,
+    settings: Settings = Depends(get_settings),
+    db: DynamoDBService = Depends(get_db_service),
+    s3: S3Service = Depends(get_s3_service),
+) -> ProcessRecipeResponse:
+
+    if settings.use_in_memory_store:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Video URL processing requires AWS configuration.",
+        )
+
+    downloader = URLVideoDownloader(settings)
+    local_path = None
+    recipe_id = str(uuid.uuid4())
+    s3_key = f"uploads/{recipe_id}/raw.mp4"
+    job_created = False
+
+    try:
+        # Step 1: Download and validate the video.
+        local_path = downloader.download(payload.url)
+
+        # Step 2: Create the DynamoDB job.
+        db.create_recipe_job(
+            recipe_id=recipe_id,
+            video_s3_key=s3_key,
+        )
+        job_created = True
+
+        # Step 3: Upload the downloaded video to private S3.
+        s3.upload_file(
+            local_path=str(local_path),
+            s3_key=s3_key,
+            content_type="video/mp4",
+        )
+
+        # Step 4: Mark the upload as completed.
+        updated = db.update_status(
+            recipe_id,
+            JobStatus.UPLOADED,
+        )
+
+        if not updated:
+            raise RuntimeError("Could not update recipe upload status.")
+
+        # Step 5: Acquire processing lock.
+        if not db.try_acquire_processing_lock(recipe_id):
+            raise RuntimeError("Could not acquire recipe processing lock.")
+
+        # Step 6: Start the existing pipeline.
+        pipeline = VideoToRecipePipeline(
+            settings=settings,
+            db=db,
+            s3=s3,
+        )
+
+        background_tasks.add_task(pipeline.run, recipe_id)
+
+        logger.info(
+            "Video URL processing queued for recipe_id=%s",
+            recipe_id,
+        )
+
+        return ProcessRecipeResponse(
+            recipe_id=recipe_id,
+            status=JobStatus.PROCESSING,
+            message="Video URL accepted. Recipe processing started.",
+        )
+
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    except Exception as exc:
+        logger.exception("Video URL processing failed.")
+
+        if job_created:
+            try:
+                db.update_status(
+                    recipe_id,
+                    JobStatus.FAILED,
+                    error_message=str(exc),
+                )
+            except Exception:
+                logger.exception("Could not update failed recipe status.")
+
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Could not process the supplied video URL.",
+        ) from exc
+
+    finally:
+        if local_path:
+            downloader.cleanup(local_path)
 
 
 @router.get("/recipes/{recipe_id}/status", response_model=ProcessingStatusResponse)

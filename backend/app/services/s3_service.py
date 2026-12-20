@@ -55,6 +55,30 @@ class S3Service:
             logger.exception("Failed to generate S3 presigned GET URL for key=%s", s3_key)
             raise RuntimeError(f"S3 presign GET failed: {exc}") from exc
 
+
+    def upload_file(
+        self,
+        local_path: str,
+        s3_key: str,
+        content_type: str = "video/mp4",
+    ) -> None:
+        """Upload a downloaded video file to the private S3 bucket."""
+        if self.settings.use_in_memory_store:
+            raise RuntimeError("S3 upload is disabled in in-memory mode.")
+
+        try:
+            self.client.upload_file(
+                Filename=local_path,
+                Bucket=self.settings.s3_bucket_name,
+                Key=s3_key,
+                ExtraArgs={"ContentType": content_type},
+            )
+            logger.info("Uploaded video to S3: %s", s3_key)
+
+        except (BotoCoreError, ClientError) as exc:
+            logger.exception("Failed to upload video to S3")
+            raise RuntimeError(f"S3 upload failed: {exc}") from exc
+
     def verify_object_exists(self, s3_key: str) -> bool:
         """Verify that an uploaded S3 object exists using head_object."""
         if self.settings.use_in_memory_store:

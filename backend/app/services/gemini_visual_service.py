@@ -1,6 +1,8 @@
 
 import json
 import logging
+import re
+import time
 from typing import Any
 
 from google import genai
@@ -11,6 +13,8 @@ from app.config import Settings
 from app.services.bedrock_service import VisualObservation
 
 logger = logging.getLogger(__name__)
+
+MAX_RETRIES = 3
 
 VISUAL_SYSTEM_PROMPT = """
 You are a visual cooking observer for Andaaz Se.
@@ -31,6 +35,7 @@ STRICT RULES:
 }
 """
 
+
 class GeminiVisualService:
     """Analyze cooking video frames using Gemini vision."""
 
@@ -42,6 +47,30 @@ class GeminiVisualService:
             api_key=settings.gemini_api_key
         )
         self.model_id = settings.gemini_reasoning_model
+
+    @staticmethod
+    def _is_rate_limit_error(exc: Exception) -> bool:
+        return (
+            getattr(exc, "code", None) == 429
+            or getattr(exc, "status_code", None) == 429
+            or "429" in str(exc)
+            or "RESOURCE_EXHAUSTED" in str(exc)
+        )
+
+    @staticmethod
+    def _retry_delay(exc: Exception, attempt: int) -> float:
+        message = str(exc)
+
+        match = re.search(
+            r"retry in ([0-9.]+)s",
+            message,
+            re.IGNORECASE,
+        )
+
+        if match:
+            return float(match.group(1)) + 1.0
+
+        return min(5 * (2 ** attempt), 30)
 
     def analyze_frame(
         self,
@@ -62,47 +91,59 @@ class GeminiVisualService:
                 f"Unsupported image format: {image_format}"
             )
 
-        try:
-            response = self.client.models.generate_content(
-                model=self.model_id,
-                contents=[
-                    VISUAL_SYSTEM_PROMPT,
-                    f"Analyze this cooking frame at timestamp {timestamp} seconds.",
-                    types.Part.from_bytes(
-                        data=image_bytes,
-                        mime_type=mime_type,
+        for attempt in range(MAX_RETRIES + 1):
+            try:
+                response = self.client.models.generate_content(
+                    model=self.model_id,
+                    contents=[
+                        VISUAL_SYSTEM_PROMPT,
+                        f"Analyze this cooking frame at timestamp {timestamp} seconds.",
+                        types.Part.from_bytes(
+                            data=image_bytes,
+                            mime_type=mime_type,
+                        ),
+                    ],
+                    config=types.GenerateContentConfig(
+                        temperature=0.0,
+                        response_mime_type="application/json",
                     ),
-                ],
-                config=types.GenerateContentConfig(
-                    temperature=0.0,
-                    response_mime_type="application/json",
-                ),
-            )
+                )
 
-            raw_text = response.text
+                raw_text = response.text
 
-            if not raw_text:
-                raise RuntimeError("Gemini returned an empty visual response.")
+                if not raw_text:
+                    raise RuntimeError(
+                        "Gemini returned an empty visual response."
+                    )
 
-            parsed: dict[str, Any] = json.loads(raw_text)
-            parsed["timestamp"] = timestamp
+                parsed: dict[str, Any] = json.loads(raw_text)
+                parsed["timestamp"] = timestamp
 
-            return VisualObservation.model_validate(parsed)
+                return VisualObservation.model_validate(parsed)
 
-        except (
-            json.JSONDecodeError,
-            ValidationError,
-            ValueError,
-        ):
-            logger.exception(
-                "Gemini returned invalid visual data at timestamp=%s",
-                timestamp,
-            )
-            raise
+            except Exception as exc:
+                if (
+                    self._is_rate_limit_error(exc)
+                    and attempt < MAX_RETRIES
+                ):
+                    delay = self._retry_delay(exc, attempt)
 
-        except Exception:
-            logger.exception(
-                "Gemini visual analysis failed at timestamp=%s",
-                timestamp,
-            )
-            raise
+                    logger.warning(
+                        "Gemini rate limit hit at timestamp=%s. "
+                        "Retrying in %.1f seconds (%s/%s).",
+                        timestamp,
+                        delay,
+                        attempt + 1,
+                        MAX_RETRIES,
+                    )
+
+                    time.sleep(delay)
+                    continue
+
+                logger.exception(
+                    "Gemini visual analysis failed at timestamp=%s",
+                    timestamp,
+                )
+                raise
+
+        raise RuntimeError("Gemini visual analysis exhausted all retries.")

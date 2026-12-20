@@ -133,14 +133,29 @@ class VideoToRecipePipeline:
             )
 
             frames = self.video_extractor.extract_frames(
-                local_video,
-                frames_dir,
+            local_video,
+            frames_dir,
             )
 
             if not frames:
                 raise RuntimeError(
                     "No video frames could be extracted."
                 )
+
+            # Sample at most 5 evenly spaced frames.
+            max_frames = 5
+
+            if len(frames) > max_frames:
+                indices = [
+                    round(i * (len(frames) - 1) / (max_frames - 1))
+                    for i in range(max_frames)
+                ]
+                frames = [frames[i] for i in indices]
+
+            logger.info(
+                "Analyzing %d representative frames using Gemini.",
+                len(frames),
+            )
 
             observations: list[VisualObservation] = []
 
@@ -150,7 +165,7 @@ class VideoToRecipePipeline:
                     image_bytes=frame.image_bytes,
                     image_format=frame.image_format,
                 )
-
+                
                 observations.append(observation)
 
             return observations

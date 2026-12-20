@@ -23,8 +23,7 @@ STRICT ACCURACY RULES:
 2. NEVER convert vague expressions like "thoda sa", "andaaz se",
    or "swaad anusaar" into grams or millilitres.
 3. Preserve original Hindi/Hinglish expressions.
-4. Distinguish explicitly stated information (source_type: "stated")
-   from AI inference (source_type: "inferred").
+4. Distinguish stated information from AI inference.
 5. If temperature or duration is not explicitly stated, use null.
 6. Preserve source timestamps and exact transcript excerpts in evidence.
 7. Identify contradictory instructions in conflicts.
@@ -39,36 +38,24 @@ STRICT ACCURACY RULES:
     step_number, instruction, traditional_cues, start_time,
     end_time, source_type, evidence, uncertain.
 13. Every evidence item must contain:
-    type ("audio" or "video"), timestamp, excerpt.
+    type, timestamp, excerpt.
 14. Use transcript segment timestamps for audio evidence.
 15. Step start_time and end_time must come from corresponding
     transcript evidence timestamps.
 16. Do not fabricate evidence or timestamps.
 17. Every conflict must contain:
     timestamp, audio_claim, video_observation, description.
-18. Return ONLY valid JSON. No Markdown fences or explanations.
-19. traditional_cues must be a list of objects containing:
+18. Return ONLY valid JSON.
+19. traditional_cues must contain:
     cue_type, description, source_type.
     cue_type must be colour, texture, consistency, aroma, or sound.
 """
 
 
 def parse_timestamp(value: Any) -> float | None:
-    """
-    Convert numeric timestamps or timestamp strings into seconds.
+    """Convert numeric timestamps or timestamp strings into seconds."""
 
-    Examples:
-    5                  -> 5.0
-    "00:05"            -> 5.0
-    "01:02"            -> 62.0
-    "00:01:02"         -> 62.0
-    "00:00 - 00:05"    -> 0.0
-    """
-
-    if value is None:
-        return None
-
-    if isinstance(value, bool):
+    if value is None or isinstance(value, bool):
         return None
 
     if isinstance(value, (int, float)):
@@ -79,7 +66,6 @@ def parse_timestamp(value: Any) -> float | None:
     if not value:
         return None
 
-    # If a range is provided, use its starting timestamp.
     value = value.split("-", 1)[0].strip()
 
     try:
@@ -87,11 +73,9 @@ def parse_timestamp(value: Any) -> float | None:
 
         if len(parts) == 1:
             seconds = float(parts[0])
-
         elif len(parts) == 2:
             minutes, seconds_part = parts
             seconds = float(minutes) * 60 + float(seconds_part)
-
         elif len(parts) == 3:
             hours, minutes, seconds_part = parts
             seconds = (
@@ -99,7 +83,6 @@ def parse_timestamp(value: Any) -> float | None:
                 + float(minutes) * 60
                 + float(seconds_part)
             )
-
         else:
             return None
 
@@ -137,7 +120,7 @@ def normalize_evidence(
     evidence_items: list[dict[str, Any]],
     default_type: str = "audio",
 ) -> list[dict[str, Any]]:
-    """Convert model evidence into the application's evidence schema."""
+    """Normalize evidence into the application's evidence schema."""
 
     normalized = []
 
@@ -187,7 +170,7 @@ def normalize_clarification_questions(
     normalized = []
 
     for question in questions:
-        if isinstance(question, str):
+        if isinstance(question, str) and question.strip():
             normalized.append(question.strip())
 
         elif isinstance(question, dict):
@@ -200,9 +183,8 @@ def normalize_clarification_questions(
 
 
 def normalize_recipe_output(parsed: dict[str, Any]) -> dict[str, Any]:
-    """Map model output into the application's Pydantic schema."""
+    """Normalize model output into the application's Pydantic schema."""
 
-    # Normalize ingredients.
     normalized_ingredients = []
 
     vague_terms = (
@@ -220,7 +202,6 @@ def normalize_recipe_output(parsed: dict[str, Any]) -> dict[str, Any]:
 
         item = dict(ingredient)
 
-        # Support alternative quantity field names.
         if item.get("quantity") is None:
             amount = item.pop("amount", None)
             unit = item.pop("unit", None)
@@ -228,8 +209,7 @@ def normalize_recipe_output(parsed: dict[str, Any]) -> dict[str, Any]:
             if amount is not None:
                 item["quantity"] = (
                     f"{amount} {unit}".strip()
-                    if unit
-                    else str(amount)
+                    if unit else str(amount)
                 )
 
         item.pop("name_hindi", None)
@@ -240,13 +220,9 @@ def normalize_recipe_output(parsed: dict[str, Any]) -> dict[str, Any]:
 
         item["is_vague"] = item.get(
             "is_vague",
-            any(
-                term in str(quantity).lower()
-                for term in vague_terms
-            ),
+            any(term in str(quantity).lower() for term in vague_terms),
         )
 
-        # Normalize timestamps already supplied by the model.
         raw_timestamps = item.get("evidence_timestamps", [])
         timestamps = []
 
@@ -257,7 +233,6 @@ def normalize_recipe_output(parsed: dict[str, Any]) -> dict[str, Any]:
                 if parsed_timestamp is not None:
                     timestamps.append(parsed_timestamp)
 
-        # Also extract timestamps from nested evidence.
         evidence = item.pop("evidence", [])
 
         if isinstance(evidence, list):
@@ -282,7 +257,6 @@ def normalize_recipe_output(parsed: dict[str, Any]) -> dict[str, Any]:
 
     parsed["ingredients"] = normalized_ingredients
 
-    # Normalize recipe steps.
     normalized_steps = []
 
     for step in parsed.get("steps", []):
@@ -290,7 +264,6 @@ def normalize_recipe_output(parsed: dict[str, Any]) -> dict[str, Any]:
             continue
 
         item = dict(step)
-
         raw_evidence = item.get("evidence", [])
 
         if not isinstance(raw_evidence, list):
@@ -298,7 +271,6 @@ def normalize_recipe_output(parsed: dict[str, Any]) -> dict[str, Any]:
 
         evidence = normalize_evidence(raw_evidence)
 
-        # Read actual evidence boundaries where available.
         evidence_start_times = []
         evidence_end_times = []
 
@@ -315,7 +287,6 @@ def normalize_recipe_output(parsed: dict[str, Any]) -> dict[str, Any]:
             if end is not None:
                 evidence_end_times.append(end)
 
-        # Normalize boundaries already returned by the model.
         existing_start = parse_timestamp(item.get("start_time"))
         existing_end = parse_timestamp(item.get("end_time"))
 
@@ -343,7 +314,6 @@ def normalize_recipe_output(parsed: dict[str, Any]) -> dict[str, Any]:
         item.pop("temperature", None)
         item.pop("duration", None)
 
-        # Keep only valid structured traditional cues.
         raw_cues = item.get("traditional_cues", [])
 
         if not isinstance(raw_cues, list):
@@ -354,27 +324,19 @@ def normalize_recipe_output(parsed: dict[str, Any]) -> dict[str, Any]:
             for cue in raw_cues
             if isinstance(cue, dict)
             and cue.get("cue_type") in {
-                "colour",
-                "texture",
-                "consistency",
-                "aroma",
-                "sound",
+                "colour", "texture", "consistency", "aroma", "sound"
             }
             and cue.get("source_type") in {
-                "stated",
-                "observed",
-                "inferred",
+                "stated", "observed", "inferred"
             }
             and isinstance(cue.get("description"), str)
         ]
 
         item.setdefault("uncertain", False)
-
         normalized_steps.append(item)
 
     parsed["steps"] = normalized_steps
 
-    # Normalize conflicts.
     normalized_conflicts = []
 
     for conflict in parsed.get("conflicts", []):
@@ -382,7 +344,6 @@ def normalize_recipe_output(parsed: dict[str, Any]) -> dict[str, Any]:
             continue
 
         item = dict(conflict)
-
         timestamp = parse_timestamp(item.get("timestamp"))
 
         if timestamp is not None:
@@ -392,7 +353,6 @@ def normalize_recipe_output(parsed: dict[str, Any]) -> dict[str, Any]:
 
     parsed["conflicts"] = normalized_conflicts
 
-    # Safe defaults for optional top-level fields.
     parsed.setdefault("title", None)
     parsed.setdefault("language_detected", None)
     parsed.setdefault("temperature", None)
@@ -407,8 +367,9 @@ def normalize_recipe_output(parsed: dict[str, Any]) -> dict[str, Any]:
 
     return parsed
 
+
 class RecipeExtractionResult(BaseModel):
-    """Validated structured output from the Strands Agents pipeline."""
+    """Validated structured output from the recipe extraction pipeline."""
 
     title: str | None = None
     language_detected: str | None = None
@@ -424,7 +385,7 @@ class RecipeExtractionResult(BaseModel):
 
 
 class RecipeAgentPipeline:
-    """Orchestrates recipe extraction using Strands Agents with Gemini."""
+    """Recipe extraction with Gemini, OpenAI and heuristic fallbacks."""
 
     def __init__(
         self,
@@ -435,7 +396,7 @@ class RecipeAgentPipeline:
         self._agent_runner = agent_runner
 
     def _run_strands_agent(self, prompt: str) -> str:
-        """Run the recipe extraction agent."""
+        """Run the primary Gemini model through Strands."""
 
         if self._agent_runner is not None:
             return self._agent_runner(prompt)
@@ -446,17 +407,13 @@ class RecipeAgentPipeline:
         try:
             from strands import Agent
             from strands.models.gemini import GeminiModel
-
         except ImportError as exc:
             raise RuntimeError(
-                "Strands Gemini provider is unavailable. "
-                "Check the strands-agents and google-genai dependencies."
+                "Strands Gemini provider is unavailable."
             ) from exc
 
         model = GeminiModel(
-            client_args={
-                "api_key": self.settings.gemini_api_key,
-            },
+            client_args={"api_key": self.settings.gemini_api_key},
             model_id=self.settings.gemini_reasoning_model,
             params={
                 "temperature": 0.1,
@@ -469,9 +426,165 @@ class RecipeAgentPipeline:
             system_prompt=SYSTEM_PROMPT,
         )
 
-        result = agent(prompt)
+        return str(agent(prompt))
 
-        return str(result)
+    def _run_openai_agent(self, prompt: str) -> str:
+        """Run OpenAI as the secondary model."""
+
+        if not self.settings.openai_api_key:
+            raise RuntimeError("OPENAI_API_KEY is not configured.")
+
+        try:
+            from openai import OpenAI
+        except ImportError as exc:
+            raise RuntimeError(
+                "OpenAI SDK is not installed. Run pip install openai."
+            ) from exc
+
+        client = OpenAI(api_key=self.settings.openai_api_key)
+
+        response = client.chat.completions.create(
+            model=self.settings.openai_reasoning_model,
+            messages=[
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": prompt},
+            ],
+            temperature=0.1,
+            max_tokens=8192,
+            response_format={"type": "json_object"},
+        )
+
+        content = response.choices[0].message.content
+
+        if not content:
+            raise ValueError("OpenAI returned an empty response.")
+
+        return content
+
+    def _validate_model_output(
+        self,
+        raw_output: str,
+    ) -> RecipeExtractionResult:
+        """Parse, normalize and validate model-generated JSON."""
+
+        cleaned_output = clean_json_output(raw_output)
+        parsed = json.loads(cleaned_output)
+
+        if not isinstance(parsed, dict):
+            raise ValueError("Model output must be a JSON object.")
+
+        parsed = normalize_recipe_output(parsed)
+
+        return RecipeExtractionResult.model_validate(parsed)
+
+    @staticmethod
+    def _get_segment_text(segment: dict[str, Any]) -> str:
+        """Read transcript text from commonly used segment field names."""
+
+        for key in ("text", "transcript", "content", "transcription"):
+            value = segment.get(key)
+
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+
+        return ""
+
+    def _build_heuristic_result(
+        self,
+        segments: list[dict[str, Any]],
+    ) -> RecipeExtractionResult:
+        """
+        Build conservative recipe steps from actual transcript segments.
+
+        No ingredients, quantities, visual observations or timestamps
+        are invented. Segments without both boundaries are skipped.
+        """
+
+        steps = []
+        skipped_segments = 0
+
+        for segment in segments:
+            if not isinstance(segment, dict):
+                skipped_segments += 1
+                continue
+
+            text = self._get_segment_text(segment)
+
+            if not text:
+                skipped_segments += 1
+                continue
+
+            start = parse_timestamp(
+                segment.get("start_time", segment.get("start"))
+            )
+            end = parse_timestamp(
+                segment.get("end_time", segment.get("end"))
+            )
+
+            # Do not create a step with fabricated time boundaries.
+            if start is None or end is None or end < start:
+                skipped_segments += 1
+                continue
+
+            steps.append(
+                RecipeStep(
+                    step_number=len(steps) + 1,
+                    instruction=text,
+                    traditional_cues=[],
+                    start_time=start,
+                    end_time=end,
+                    source_type="stated",
+                    evidence=[
+                        {
+                            "type": "audio",
+                            "timestamp": start,
+                            "excerpt": text,
+                        }
+                    ],
+                    uncertain=True,
+                )
+            )
+
+        questions = [
+            "AI recipe extraction was unavailable. Please review the "
+            "spoken steps and organize them into a complete recipe.",
+            "Ingredients and quantities were not automatically extracted "
+            "in fallback mode. Please verify them manually.",
+            "Visual cooking cues were not generated in fallback mode.",
+        ]
+
+        if skipped_segments:
+            questions.append(
+                f"{skipped_segments} transcript segment(s) were skipped "
+                "because their text or actual start/end timestamps "
+                "were unavailable."
+            )
+
+        logger.warning(
+            "Using heuristic recipe fallback. Generated %d steps; "
+            "skipped %d segments.",
+            len(steps),
+            skipped_segments,
+        )
+
+        return RecipeExtractionResult(
+            title=None,
+            language_detected=None,
+            temperature=None,
+            duration=None,
+            ingredients=[],
+            steps=steps,
+            conflicts=[],
+            uncertain_fields=[
+                "title",
+                "ingredients",
+                "quantities",
+                "visual_cues",
+                "temperature",
+                "duration",
+            ],
+            clarification_questions=questions,
+        )
 
     def extract_recipe(
         self,
@@ -479,7 +592,7 @@ class RecipeAgentPipeline:
         segments: list[dict[str, Any]],
         metadata: dict[str, Any] | None = None,
     ) -> RecipeExtractionResult:
-        """Extract and validate a structured recipe."""
+        """Extract a recipe using Gemini, OpenAI, then heuristic fallback."""
 
         if not segments:
             raise ValueError(
@@ -495,33 +608,49 @@ class RecipeAgentPipeline:
         prompt = (
             "Extract a structured recipe from the following "
             "timestamped cooking transcript.\n"
-            "Use the supplied visual metadata where available. "
+            "Use supplied visual metadata where available. "
             "Never invent missing observations or timestamps.\n"
-            "For each step, use the actual transcript segment "
-            "start_time and end_time as its boundaries.\n"
+            "For each step, use actual transcript segment start_time "
+            "and end_time as its boundaries.\n"
             "For evidence timestamp, use the segment start_time.\n"
             f"INPUT:\n{json.dumps(payload, ensure_ascii=False, indent=2)}"
         )
 
-        raw_output = self._run_strands_agent(prompt)
-
+        # 1. Gemini primary
         try:
-            cleaned_output = clean_json_output(raw_output)
-            parsed = json.loads(cleaned_output)
+            raw_output = self._run_strands_agent(prompt)
+            result = self._validate_model_output(raw_output)
 
-            if not isinstance(parsed, dict):
-                raise ValueError("Model output must be a JSON object.")
+            logger.info(
+                "Recipe extraction succeeded using Gemini for %s",
+                recipe_id,
+            )
+            return result
 
-            parsed = normalize_recipe_output(parsed)
-
-            return RecipeExtractionResult.model_validate(parsed)
-
-        except (json.JSONDecodeError, ValidationError, ValueError) as exc:
+        except Exception:
             logger.exception(
-                "Strands Agent returned invalid recipe JSON for %s",
+                "Gemini recipe extraction failed for %s. "
+                "Trying OpenAI fallback.",
                 recipe_id,
             )
 
-            raise ValueError(
-                f"Invalid recipe extraction output: {exc}"
-            ) from exc
+        # 2. OpenAI secondary
+        try:
+            raw_output = self._run_openai_agent(prompt)
+            result = self._validate_model_output(raw_output)
+
+            logger.info(
+                "Recipe extraction succeeded using OpenAI for %s",
+                recipe_id,
+            )
+            return result
+
+        except Exception:
+            logger.exception(
+                "OpenAI recipe extraction failed for %s. "
+                "Using heuristic fallback.",
+                recipe_id,
+            )
+
+        # 3. Conservative heuristic fallback
+        return self._build_heuristic_result(segments)

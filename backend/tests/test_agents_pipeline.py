@@ -108,8 +108,23 @@ def test_pipeline_rejects_empty_segments():
         pipeline.extract_recipe("test-123", [])
 
 
-def test_pipeline_raises_on_invalid_json_output():
-    pipeline = RecipeAgentPipeline(agent_runner=lambda _prompt: "not-valid-json")
-    with pytest.raises(ValueError, match="Invalid recipe extraction output"):
-        pipeline.extract_recipe("test-123", SAMPLE_SEGMENTS)
+def test_pipeline_uses_heuristic_fallback_on_invalid_json_output(monkeypatch):
+    pipeline = RecipeAgentPipeline(
+        agent_runner=lambda _prompt: "not-valid-json"
+    )
 
+    # Prevent a real OpenAI API call during testing.
+    monkeypatch.setattr(
+        pipeline,
+        "_run_openai_agent",
+        lambda _prompt: (_ for _ in ()).throw(
+            RuntimeError("Mock OpenAI failure")
+        ),
+    )
+
+    result = pipeline.extract_recipe("test-123", SAMPLE_SEGMENTS)
+
+    assert result is not None
+    assert len(result.steps) > 0
+    assert result.steps[0].start_time == 10.0
+    assert result.steps[0].end_time == 15.5
