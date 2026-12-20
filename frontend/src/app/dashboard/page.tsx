@@ -1,9 +1,9 @@
+
 "use client";
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { listRecipes } from "@/lib/api";
-import { DEMO_RECIPE_SUMMARIES } from "@/lib/demo-data";
 import type { JobStatus, RecipeSummary } from "@/types/recipe";
 
 const STATUS_BADGE: Record<JobStatus, string> = {
@@ -14,22 +14,24 @@ const STATUS_BADGE: Record<JobStatus, string> = {
 };
 
 export default function DashboardPage() {
-  const [recipes, setRecipes] = useState<RecipeSummary[]>(DEMO_RECIPE_SUMMARIES);
-  const [usingDemo, setUsingDemo] = useState(true);
+  const [recipes, setRecipes] = useState<RecipeSummary[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     let active = true;
+
     listRecipes()
       .then((data) => {
-        if (active && data.recipes.length > 0) {
-          setRecipes(data.recipes);
-          setUsingDemo(false);
+        if (active) {
+          setRecipes(data.recipes ?? []);
+          setError("");
         }
       })
       .catch(() => {
-        // Backend not running in frontend-only phase; keep clearly labeled demo data
-        if (active) setUsingDemo(true);
+        if (active) {
+          setError("Unable to load recipes. Please try again.");
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -51,6 +53,7 @@ export default function DashboardPage() {
             Track video processing status and open your structured recipes.
           </p>
         </div>
+
         <Link
           href="/upload"
           className="px-5 py-2.5 rounded-xl bg-[#D96B27] text-white text-sm font-semibold hover:bg-[#B85316] transition-colors shadow-sm"
@@ -58,13 +61,6 @@ export default function DashboardPage() {
           + Upload New Video
         </Link>
       </div>
-
-      {usingDemo && (
-        <div className="rounded-xl border border-[#E8D9C5] bg-[#F6EDE1] px-4 py-3 text-sm text-[#6E4E37]">
-          <strong>Demo Mode:</strong> Showing static sample recipes because the
-          backend API is not connected yet.
-        </div>
-      )}
 
       {loading ? (
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -75,6 +71,25 @@ export default function DashboardPage() {
             />
           ))}
         </div>
+      ) : error ? (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-4 text-sm text-rose-800">
+          {error}
+        </div>
+      ) : recipes.length === 0 ? (
+        <div className="rounded-2xl border border-[#E8D9C5] bg-white p-10 text-center">
+          <h2 className="font-serif text-xl font-bold text-[#3B2314]">
+            No recipes yet
+          </h2>
+          <p className="text-sm text-[#6E4E37] mt-2">
+            Upload a cooking video to generate your first traditional recipe.
+          </p>
+          <Link
+            href="/upload"
+            className="inline-block mt-5 px-5 py-2.5 rounded-xl bg-[#D96B27] text-white text-sm font-semibold hover:bg-[#B85316]"
+          >
+            Upload Video
+          </Link>
+        </div>
       ) : (
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
           {recipes.map((recipe) => (
@@ -84,20 +99,14 @@ export default function DashboardPage() {
               className="group rounded-2xl border border-[#E8D9C5] bg-white p-6 shadow-sm hover:border-[#D96B27] transition-all flex flex-col justify-between gap-4"
             >
               <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span
-                    className={`text-xs font-semibold px-2.5 py-0.5 rounded-full border ${
-                      STATUS_BADGE[recipe.status]
-                    }`}
-                  >
-                    {recipe.status}
-                  </span>
-                  {recipe.is_demo && (
-                    <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-[#F6EDE1] text-[#6E4E37]">
-                      Demo Data
-                    </span>
-                  )}
-                </div>
+                <span
+                  className={`text-xs font-semibold px-2.5 py-0.5 rounded-full border ${
+                    STATUS_BADGE[recipe.status]
+                  }`}
+                >
+                  {recipe.status}
+                </span>
+
                 <h2 className="font-serif text-xl font-bold text-[#3B2314] group-hover:text-[#D96B27] transition-colors">
                   {recipe.title ?? "Untitled Recipe"}
                 </h2>
