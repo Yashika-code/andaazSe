@@ -181,6 +181,12 @@ def normalize_clarification_questions(
 
     return normalized
 
+def normalize_source_type(value: Any) -> str:
+    """Map transcript-derived information to the schema's stated type."""
+    if value == "transcript":
+        return "stated"
+    return value
+
 
 def normalize_recipe_output(parsed: dict[str, Any]) -> dict[str, Any]:
     """Normalize model output into the application's Pydantic schema."""
@@ -201,6 +207,10 @@ def normalize_recipe_output(parsed: dict[str, Any]) -> dict[str, Any]:
             continue
 
         item = dict(ingredient)
+
+        item["source_type"] = normalize_source_type(
+            item.get("source_type", "stated")
+        )
 
         if item.get("quantity") is None:
             amount = item.pop("amount", None)
@@ -229,7 +239,6 @@ def normalize_recipe_output(parsed: dict[str, Any]) -> dict[str, Any]:
         if isinstance(raw_timestamps, list):
             for raw_timestamp in raw_timestamps:
                 parsed_timestamp = parse_timestamp(raw_timestamp)
-
                 if parsed_timestamp is not None:
                     timestamps.append(parsed_timestamp)
 
@@ -264,6 +273,11 @@ def normalize_recipe_output(parsed: dict[str, Any]) -> dict[str, Any]:
             continue
 
         item = dict(step)
+
+        item["source_type"] = normalize_source_type(
+            item.get("source_type", "stated")
+        )
+
         raw_evidence = item.get("evidence", [])
 
         if not isinstance(raw_evidence, list):
@@ -319,18 +333,30 @@ def normalize_recipe_output(parsed: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(raw_cues, list):
             raw_cues = []
 
-        item["traditional_cues"] = [
-            cue
-            for cue in raw_cues
-            if isinstance(cue, dict)
-            and cue.get("cue_type") in {
-                "colour", "texture", "consistency", "aroma", "sound"
-            }
-            and cue.get("source_type") in {
-                "stated", "observed", "inferred"
-            }
-            and isinstance(cue.get("description"), str)
-        ]
+        normalized_cues = []
+
+        for cue in raw_cues:
+            if not isinstance(cue, dict):
+                continue
+
+            normalized_cue = dict(cue)
+
+            normalized_cue["source_type"] = normalize_source_type(
+                normalized_cue.get("source_type", "stated")
+            )
+
+            if (
+                normalized_cue.get("cue_type") in {
+                    "colour", "texture", "consistency", "aroma", "sound"
+                }
+                and normalized_cue.get("source_type") in {
+                    "stated", "observed", "inferred"
+                }
+                and isinstance(normalized_cue.get("description"), str)
+            ):
+                normalized_cues.append(normalized_cue)
+
+        item["traditional_cues"] = normalized_cues
 
         item.setdefault("uncertain", False)
         normalized_steps.append(item)
@@ -366,7 +392,7 @@ def normalize_recipe_output(parsed: dict[str, Any]) -> dict[str, Any]:
     )
 
     return parsed
-
+    
 
 class RecipeExtractionResult(BaseModel):
     """Validated structured output from the recipe extraction pipeline."""
